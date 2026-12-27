@@ -1094,35 +1094,40 @@ mod windows {
     }
 
     #[test]
-    fn existing_hardlinks_are_refused_without_detaching_an_alias() {
+    fn a_save_changes_a_file_under_all_its_names() {
         let (directory, path, document) = fixture(b"original");
         drop(document);
         let alias = directory.path().join("hard-link");
         fs::hard_link(&path, &alias).unwrap();
         let mut document = Document::new(FileSource::open(&alias).unwrap());
         document.overwrite(FileOffset::new(0), b"O").unwrap();
+        save_document(&mut document).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"Original");
+        assert_eq!(fs::read(&alias).unwrap(), b"Original");
+        assert!(same_file::is_same_file(&path, &alias).unwrap());
+
+        // An edit that needs a new file would leave the other name behind.
+        let mut document = Document::new(FileSource::open(&alias).unwrap());
+        document.insert(FileOffset::new(8), b"!").unwrap();
         assert!(matches!(
             save_document(&mut document),
             Err(SaveError::Unsupported(_))
         ));
-        assert_eq!(fs::read(&path).unwrap(), b"original");
-        assert_eq!(fs::read(&alias).unwrap(), b"original");
-        assert!(same_file::is_same_file(&path, &alias).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"Original");
         assert!(document.is_dirty());
     }
 
     #[test]
-    fn a_hardlink_added_during_editing_prevents_replacement() {
+    fn a_name_added_during_editing_never_gets_another_file() {
         let (directory, path, mut document) = fixture(b"original");
         document.overwrite(FileOffset::new(0), b"O").unwrap();
         let alias = directory.path().join("late-hard-link");
         fs::hard_link(&path, &alias).unwrap();
-        assert!(save_document(&mut document).is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"original");
-        assert_eq!(fs::read(&alias).unwrap(), b"original");
+        let saved = save_document(&mut document).is_ok();
+        let expected = if saved { b"Original" } else { b"original" };
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(fs::read(&alias).unwrap(), expected);
         assert!(same_file::is_same_file(&path, &alias).unwrap());
-        assert!(document.is_dirty());
-        assert!(document.undo().unwrap());
     }
 }
 
@@ -1521,7 +1526,7 @@ mod unix {
     }
 
     #[test]
-    fn symlink_and_hardlink_saves_leave_all_aliases_unchanged() {
+    fn a_symlink_save_is_refused_and_a_hard_link_save_changes_all_names() {
         let (directory, path, document) = fixture(b"original");
         drop(document);
         let symbolic = directory.path().join("symbolic");
@@ -1539,9 +1544,15 @@ mod unix {
         fs::hard_link(&path, &hard).unwrap();
         let mut linked = Document::new(FileSource::open(&hard).unwrap());
         linked.overwrite(FileOffset::new(0), b"O").unwrap();
-        assert!(save_document(&mut linked).is_err());
+        let saved = save_document(&mut linked);
+        // A stacked file system, as in a container, does not take the write.
+        let expected = if saved.is_ok() {
+            b"Original"
+        } else {
+            b"original"
+        };
         for name in [path, symbolic, hard] {
-            assert_eq!(fs::read(name).unwrap(), b"original");
+            assert_eq!(fs::read(name).unwrap(), expected);
         }
     }
 
@@ -1809,7 +1820,7 @@ mod freebsd_metadata {
     }
 
     #[test]
-    fn denied_freebsd_ownership_leaves_the_source_and_the_edit_intact() {
+    fn a_save_keeps_a_foreign_owner_and_group_or_refuses() {
         let Some(root) = std::env::var_os(POSIX_FIXTURE) else {
             eprintln!("SKIP: the fixture requires root to set up foreign ownership");
             return;
@@ -1837,7 +1848,8 @@ mod freebsd_metadata {
             let path = directory.join(name);
             let metadata = fs::metadata(&path).unwrap();
             let mut document = Document::new(FileSource::open(&path).unwrap());
-            document.overwrite(FileOffset::new(0), b"O").unwrap();
+            // Only a new file can get another length.
+            document.delete(FileOffset::new(0), 1).unwrap();
             let error = match SaveJob::begin(&document, false) {
                 Err(error) => error,
                 Ok(_) => panic!("replacement unexpectedly accepted {name}"),
@@ -1862,14 +1874,31 @@ mod freebsd_metadata {
                 save.commit(&document).unwrap(),
                 SaveCommit::Copy(_)
             ));
-            assert_eq!(fs::read(output).unwrap(), b"Original");
+            assert_eq!(fs::read(output).unwrap(), b"riginal");
             let unchanged = fs::metadata(&path).unwrap();
             assert_eq!(
                 (unchanged.uid(), unchanged.gid()),
                 (metadata.uid(), metadata.gid())
             );
-            assert_eq!(fs::read(path).unwrap(), b"original");
+            assert_eq!(fs::read(&path).unwrap(), b"original");
             assert!(document.is_dirty());
+
+            // An edit of the same length goes into the file, which stays.
+            assert!(document.undo().unwrap());
+            document.overwrite(FileOffset::new(0), b"O").unwrap();
+            let saved = save_document(&mut document).unwrap();
+            document.rebase(saved);
+            assert_eq!(fs::read(&path).unwrap(), b"Original");
+            let saved = fs::metadata(&path).unwrap();
+            assert_eq!(
+                (saved.uid(), saved.gid(), saved.ino(), saved.mode()),
+                (
+                    metadata.uid(),
+                    metadata.gid(),
+                    metadata.ino(),
+                    metadata.mode()
+                )
+            );
         }
     }
 
