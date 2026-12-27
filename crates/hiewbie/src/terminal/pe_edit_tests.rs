@@ -2727,11 +2727,11 @@ fn alt_a_shows_all_numbers_of_the_byte() {
         alt(&mut app, KeyCode::Char('a'));
         let window = screen(&mut app, width, height);
         for text in [
-            "Addresses",
-            "0000042C",
-            ".0040102C",
-            "0000102C",
-            ".text, byte 2Ch of",
+            " Addresses ",
+            "║ File offset  0000042C ",
+            "║ Address      .0040102C ",
+            "║ RVA          0000102C ",
+            "║ Section      .text, byte 2Ch of",
         ] {
             assert!(window.contains(text), "{text}: {window}");
         }
