@@ -114,8 +114,8 @@ use std::time::{Duration, Instant};
 
 use hiewbie::archive::{Opened, Opening};
 use hiewbie::file::{
-    BlockExport, BlockImport, FileSource, ImportBudget, PatchExport, PreviousBlockSource,
-    SaveError, SaveJob, ScreenDestination, TextExportDestination,
+    BlockExport, BlockImport, FileSource, ImportBudget, PatchExport, PatchImport,
+    PreviousBlockSource, SaveError, SaveJob, ScreenDestination, TextExportDestination,
 };
 use hiewbie_core::annotations::{AnnotationDialog, TextAnnotation};
 use hiewbie_core::calculator::is_address_text;
@@ -545,6 +545,7 @@ fn run_session(
     let mut import: Option<BlockImport> = None;
     let import_budget = ImportBudget::default();
     let mut patch_export: Option<PatchExport> = None;
+    let mut patch_import: Option<PatchImport> = None;
     let mut screen_destination: Option<(ScreenDestination, bool)> = None;
     let mut strings_destination: Option<(TextExportDestination, bool)> = None;
     let mut save: Option<SaveJob> = None;
@@ -721,6 +722,8 @@ fn run_session(
             Some(staging::Job::Block(job, printer))
         } else if let Some(job) = &mut patch_export {
             Some(staging::Job::Patch(job))
+        } else if let Some(job) = &mut patch_import {
+            Some(staging::Job::PatchCheck(job))
         } else if importing {
             import.as_mut().map(staging::Job::Import)
         } else {
@@ -776,6 +779,13 @@ fn run_session(
                         ui.patch_export_failed(error);
                     }
                 },
+                Progress::PatchCheck(..) => {
+                    let checked = patch_import
+                        .take()
+                        .ok_or(SaveError::Unsupported("no patch to check"))
+                        .and_then(PatchImport::finish);
+                    ui.complete_patch_import(result.and(checked));
+                }
                 Progress::Import(..) => {
                     let mut operation = import.take().expect("staged block import");
                     let verified = match result {
@@ -1570,6 +1580,19 @@ fn run_session(
                     }
                 }
             }
+            UiAction::ImportPatch(path) => {
+                let opened = prepare_file(
+                    &mut terminal,
+                    &mut guard,
+                    FilePreparation::PatchImport,
+                    None,
+                    || PatchImport::open(&path, ui.editor.document()),
+                )?;
+                match opened {
+                    Ok(job) => patch_import = Some(job),
+                    Err(error) => ui.complete_patch_import(Err(error)),
+                }
+            }
             UiAction::CancelPatchExport => {
                 patch_export = None;
                 ui.report_patch_export("Patch export canceled; source unchanged");
@@ -2285,6 +2308,8 @@ enum UiAction {
     StartBlockImport,
     CancelBlockImport,
     ExportPatch(PatchExportRequest),
+    /// Compare the file with this patch and put its changes into the edit.
+    ImportPatch(PathBuf),
     CancelPatchExport,
     CaptureScreen,
     CaptureEditorScreen,
@@ -2997,6 +3022,7 @@ impl<S: ByteSource> Ui<S> {
                 | Command::ReviewPatches
                 | Command::PreviewPeChecksum
                 | Command::ExportPatch
+                | Command::ImportPatch
                 | Command::SaveCopy
                 | Command::ExportBlock
                 | Command::PrintBlock
@@ -3218,8 +3244,12 @@ impl<S: ByteSource> Ui<S> {
                 self.open_patches();
                 UiAction::Continue
             }
+            Effect::ImportPatch => {
+                self.open_patch_prompt(true);
+                UiAction::Continue
+            }
             Effect::ExportPatch => {
-                self.open_patch_export();
+                self.open_patch_prompt(false);
                 UiAction::Continue
             }
             Effect::OpenCalculator => {
