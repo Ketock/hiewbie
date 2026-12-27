@@ -5500,13 +5500,10 @@ impl<S: ByteSource> Session<S> {
             span.map_or(AssemblySpan::CurrentInstruction, AssemblySpan::Explicit),
             padding,
         )?;
-        let before = patch.original();
-        let mut after = before.to_vec();
-        after[..patch.replacement().len()].copy_from_slice(patch.replacement());
         view.comparison = Some(format!(
             "Before\n{}\nAfter\n{}",
-            hex_bytes(before),
-            hex_bytes(&after)
+            hex_bytes(patch.original()),
+            hex_bytes(&patch.result())
         ));
         view.following = patch.following();
         Ok(patch)
@@ -6879,7 +6876,7 @@ mod tests {
                 0x500,
                 &[
                     "mov rax,[000000610]",
-                    "mov rax,[VA 1`40002300]",
+                    "mov rax,[.1`40002300]",
                     "jmp .00000001`40002300",
                 ],
             ),
@@ -7172,7 +7169,7 @@ mod tests {
             Command::BeginEdit,
             "[000000104]",
             "r2,0000000FD",
-            "b VA 008001000",
+            "b .08001000",
         );
         check(
             Command::DiscardEdit,
@@ -15129,7 +15126,7 @@ mod tests {
         ];
         let offsets = [
             "mov ecx,[000000214] --↓1",
-            "mov ecx,[VA 000401800]",
+            "mov ecx,[.00401800]",
             "mov rax,000401014 --↓1",
             "jmps 000000214 --↑2",
         ];
@@ -15143,7 +15140,7 @@ mod tests {
         // Edit has no keys, so the characters of the immediate stay.
         let edit = [
             "mov ecx,[000000214]",
-            "mov ecx,[VA 000401800]",
+            "mov ecx,[.00401800]",
             "mov rax,000401014 ;' @►¶'",
             "jmps 000000214",
         ];
